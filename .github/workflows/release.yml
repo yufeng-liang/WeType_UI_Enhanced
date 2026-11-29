@@ -81,6 +81,7 @@ jobs:
 
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
+          retention-days: 7
         with:
           name: WeType_UI_Enhanced-${{ steps.version.outputs.name }}_release
           path: ${{ env.SIGNED_APK }}
