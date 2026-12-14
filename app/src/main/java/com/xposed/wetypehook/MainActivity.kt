@@ -5,13 +5,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
@@ -73,6 +70,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
@@ -82,7 +81,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -102,7 +100,9 @@ import com.xposed.wetypehook.ui.TabRowWithContour
 import com.xposed.wetypehook.wetype.graphics.WeTypeHyperMaterial
 import com.xposed.wetypehook.wetype.graphics.SfSymbols
 import com.xposed.wetypehook.wetype.graphics.SvgPathImporter
-import com.xposed.wetypehook.wetype.graphics.WeTypeBloomStrokeDrawable
+import com.xposed.wetypehook.wetype.graphics.WeTypeGlassHighlight
+import com.xposed.wetypehook.wetype.graphics.WeTypeGlassMaterial
+import com.xposed.wetypehook.wetype.graphics.WeTypeColorOsMaterial
 import com.xposed.wetypehook.wetype.graphics.WeTypeCornerRadii
 import com.xposed.wetypehook.wetype.graphics.createWeTypeContinuousRoundedPath
 import com.xposed.wetypehook.wetype.graphics.createWeTypeContinuousRoundedShape
@@ -634,6 +634,7 @@ private fun WeTypeSettingsScreen(
     var currentModeIsDark by rememberSaveable { mutableStateOf(systemDarkMode) }
     val draft = if (currentModeIsDark) darkDraft else lightDraft
     var disableHotUpdate by rememberSaveable { mutableStateOf(profiles.disableHotUpdate) }
+    val colorOsMaterialSupported = remember { WeTypeColorOsMaterial.isSupported }
     val glassSupported = remember { WeTypeHyperMaterial.areGlassOverridesAvailable() }
     val parsedGlassOverrides = draft.parsedGlassOverrides()
     LaunchedEffect(draft, parsedGlassOverrides) {
@@ -642,13 +643,22 @@ private fun WeTypeSettingsScreen(
         parsedGlassOverrides?.let { draft.previewGlassOverrides = it }
     }
     var hyperMaterialAvailable by remember(preferencesContext) {
-        mutableStateOf(WeTypeHyperMaterial.isAvailable(preferencesContext))
+        mutableStateOf(!colorOsMaterialSupported && WeTypeHyperMaterial.isAvailable(preferencesContext))
     }
-    DisposableEffect(preferencesContext) {
-        val stopObserving = WeTypeHyperMaterial.observeAvailability(preferencesContext) {
-            hyperMaterialAvailable = WeTypeHyperMaterial.isAvailable(preferencesContext)
+    var colorOsEffects by remember(preferencesContext) {
+        mutableStateOf(if (colorOsMaterialSupported) WeTypeColorOsMaterial.readEffects(preferencesContext) else null)
+    }
+    DisposableEffect(preferencesContext, colorOsMaterialSupported) {
+        val stopObserving = if (colorOsMaterialSupported) {
+            WeTypeColorOsMaterial.observeEffects(preferencesContext) {
+                colorOsEffects = WeTypeColorOsMaterial.readEffects(preferencesContext)
+            }
+        } else {
+            WeTypeHyperMaterial.observeAvailability(preferencesContext) {
+                hyperMaterialAvailable = WeTypeHyperMaterial.isAvailable(preferencesContext)
+            }
         }
-        onDispose { stopObserving() }
+        onDispose { stopObserving?.invoke() }
     }
     // 剪贴板行为是全局设置，不属于 AppearanceDraft（亮暗外观），独立成组状态。
     var showCrossDeviceClipboard by rememberSaveable {
@@ -687,6 +697,11 @@ private fun WeTypeSettingsScreen(
     var clipboardWaterfallMaxHeightDp by rememberSaveable {
         mutableIntStateOf(profiles.clipboardWaterfallMaxHeightDp)
     }
+    val colorOsMaterialAvailable = colorOsEffects?.let { it.blur || it.stroke } == true
+    val activeColorOsEffects = colorOsEffects.takeIf { draft.hyperMaterialEnabled }
+    val colorOsBlurActive = activeColorOsEffects?.blur == true
+    val hyperMaterialEnabled = draft.hyperMaterialEnabled && !colorOsMaterialSupported
+    val customBackgroundEffectsEnabled = !hyperMaterialEnabled && !colorOsBlurActive
 
     fun keyColorGroup(isDark: Boolean) = appearanceGroups.first {
         it.id == if (isDark) DARK_KEY_COLOR_GROUP_ID else LIGHT_KEY_COLOR_GROUP_ID
@@ -836,7 +851,8 @@ private fun WeTypeSettingsScreen(
                 )
                 PreviewSection(
                     glassOverrides = draft.previewGlassOverrides,
-                    hyperMaterialEnabled = draft.hyperMaterialEnabled,
+                    hyperMaterialEnabled = hyperMaterialEnabled,
+                    colorOsEffects = activeColorOsEffects,
                     color = effectiveColor(WeTypeSettings.BACKGROUND_COLOR_ID),
                     blurRadius = draft.blurRadius,
                     cornerRadius = draft.cornerRadius,
@@ -876,7 +892,7 @@ private fun WeTypeSettingsScreen(
                             title = stringResource(R.string.settings_alpha_title),
                             value = Color.alpha(effectiveColor(WeTypeSettings.BACKGROUND_COLOR_ID)),
                             max = 255,
-                            enabled = WeTypeSettings.BACKGROUND_COLOR_ID !in draft.followingColors,
+                            enabled = !colorOsBlurActive && WeTypeSettings.BACKGROUND_COLOR_ID !in draft.followingColors,
                             onValueChange = {
                                 val rgb = effectiveColor(WeTypeSettings.BACKGROUND_COLOR_ID) and 0xFFFFFF
                                 draft.backgroundColor = (it shl 24) or rgb
@@ -889,6 +905,7 @@ private fun WeTypeSettingsScreen(
                             isDark = currentModeIsDark,
                             followsOtherMode = WeTypeSettings.BACKGROUND_COLOR_ID in draft.followingColors,
                             sourceColor = effectiveColor(WeTypeSettings.BACKGROUND_COLOR_ID, !currentModeIsDark),
+                            enabled = !colorOsBlurActive,
                             onColorChange = { color, following ->
                                 applyColor(WeTypeSettings.BACKGROUND_COLOR_ID, color, following)
                             }
@@ -935,16 +952,23 @@ private fun WeTypeSettingsScreen(
                 ) {
                     Column {
                         MiuixSwitchWidget(
-                            title = stringResource(R.string.settings_hyper_material_title),
+                            title = stringResource(
+                                if (colorOsMaterialSupported) R.string.settings_coloros_material_title
+                                else R.string.settings_hyper_material_title
+                            ),
                             description = stringResource(
-                                if (hyperMaterialAvailable) R.string.settings_hyper_material_desc
-                                else R.string.settings_hyper_material_unavailable
+                                when {
+                                    colorOsMaterialAvailable -> R.string.settings_coloros_material_desc
+                                    colorOsMaterialSupported -> R.string.settings_coloros_material_unavailable
+                                    hyperMaterialAvailable -> R.string.settings_hyper_material_desc
+                                    else -> R.string.settings_hyper_material_unavailable
+                                }
                             ),
                             checked = draft.hyperMaterialEnabled,
-                            enabled = hyperMaterialAvailable,
+                            enabled = if (colorOsMaterialSupported) colorOsMaterialAvailable else hyperMaterialAvailable,
                             onCheckedChange = { draft.hyperMaterialEnabled = it }
                         )
-                        if (draft.hyperMaterialEnabled) {
+                        if (hyperMaterialEnabled) {
                             HorizontalDivider()
                             GlassOverrideEditor(
                                 values = draft.glassInput,
@@ -958,7 +982,7 @@ private fun WeTypeSettingsScreen(
                         }
                         HorizontalDivider()
                         MiuixSwitchWidget(
-                            enabled = !draft.hyperMaterialEnabled,
+                            enabled = customBackgroundEffectsEnabled,
                             title = stringResource(R.string.settings_edge_highlight_title),
                             description = stringResource(R.string.settings_edge_highlight_desc),
                             checked = draft.edgeHighlightEnabled,
@@ -968,7 +992,7 @@ private fun WeTypeSettingsScreen(
                         if (draft.edgeHighlightEnabled) {
                             SliderPreferenceItem(
                                 title = stringResource(R.string.settings_edge_highlight_intensity_title),
-                                enabled = !draft.hyperMaterialEnabled,
+                                enabled = customBackgroundEffectsEnabled,
                                 value = draft.edgeHighlightIntensity,
                                 max = 200,
                                 onValueChange = { draft.edgeHighlightIntensity = it }
@@ -980,7 +1004,7 @@ private fun WeTypeSettingsScreen(
                         // 模糊滑块
                         SliderPreferenceItem(
                             title = stringResource(R.string.settings_blur_title),
-                            enabled = !draft.hyperMaterialEnabled,
+                            enabled = customBackgroundEffectsEnabled,
                             value = draft.blurRadius,
                             max = 100,
                             onValueChange = { draft.blurRadius = it }
@@ -1214,6 +1238,7 @@ private fun ModuleActivationTag(
 private fun PreviewSection(
     glassOverrides: GlassMaterialOverrides,
     hyperMaterialEnabled: Boolean,
+    colorOsEffects: WeTypeColorOsMaterial.Effects?,
     color: Int,
     blurRadius: Int,
     cornerRadius: Int,
@@ -1247,6 +1272,7 @@ private fun PreviewSection(
                     PreviewCard(
                         glassOverrides = glassOverrides,
                         hyperMaterialEnabled = hyperMaterialEnabled,
+                        colorOsEffects = colorOsEffects,
                         color = color,
                         blurRadius = blurRadius,
                         cornerRadius = cornerRadius,
@@ -1267,6 +1293,7 @@ private fun PreviewSection(
 private fun PreviewCard(
     glassOverrides: GlassMaterialOverrides,
     hyperMaterialEnabled: Boolean,
+    colorOsEffects: WeTypeColorOsMaterial.Effects?,
     color: Int,
     blurRadius: Int,
     cornerRadius: Int,
@@ -1278,7 +1305,28 @@ private fun PreviewCard(
     isDark: Boolean
 ) {
     val context = LocalContext.current
-    val displayColor = if (hyperMaterialEnabled && glassOverrides.glass == null) WeTypeHyperMaterial.fallbackColor(isDark) else color
+    val colorOsBlurActive = colorOsEffects?.blur == true
+    val colorOsStrokeActive = colorOsEffects?.stroke == true
+    val density = LocalDensity.current
+    val systemBackgroundActive = hyperMaterialEnabled || colorOsBlurActive
+    val material = remember(systemBackgroundActive, isDark, color, blurRadius, density) {
+        if (systemBackgroundActive) null else WeTypeGlassMaterial(isDark, color, blurRadius, density.density)
+    }
+    val previewEffect = remember(systemBackgroundActive, isDark, blurRadius, density) {
+        material?.previewEffect()?.asComposeRenderEffect()
+    }
+    val displayColor = when {
+        colorOsBlurActive -> WeTypeColorOsMaterial.backgroundTint(isDark)
+        hyperMaterialEnabled && glassOverrides.glass == null -> WeTypeHyperMaterial.fallbackColor(isDark)
+        material != null -> material.referenceColor
+        else -> color
+    }
+    val previewBlur = when {
+        colorOsBlurActive -> Modifier.blur(with(density) { WeTypeColorOsMaterial.BACKGROUND_BLUR_RADIUS.toDp() })
+        previewEffect != null -> Modifier.graphicsLayer { renderEffect = previewEffect }
+        material != null -> Modifier.blur(with(density) { material.previewRadius.toDp() })
+        else -> Modifier
+    }
     val keyboardFontFamily = remember(context) {
         val hostAssets = runCatching {
             val application = context.applicationContext
@@ -1291,20 +1339,37 @@ private fun PreviewCard(
     val previewCornerValue = cornerRadius.coerceIn(0, WeTypeSettings.MAX_CORNER_RADIUS)
     val previewCorner = previewCornerValue.dp
     val previewMinHeight = maxOf(88.dp, (previewCornerValue * 2).dp)
-    val previewShape = ContinuousRoundedRectangle(
+    val previewShape = createWeTypeContinuousRoundedShape(
         topStart = CornerSize(previewCorner),
         topEnd = CornerSize(previewCorner),
         bottomEnd = CornerSize(0.dp),
         bottomStart = CornerSize(0.dp)
     )
-    val previewKeyColor = if (isDark) darkKeyColor else lightKeyColor
+    val keyColor = if (isDark) darkKeyColor else lightKeyColor
+    val previewKeyColor = if (colorOsStrokeActive) WeTypeColorOsMaterial.keyFill(isDark, keyColor) else keyColor
     val previewKeyWidth = 32.dp
     val previewKeyHeight = previewKeyWidth * (130f / 92f)
     // Scale the host's key geometry and corner radius together from its 92-unit key width.
-    val previewKeyShape = remember(keyCornerRadius) {
-        createWeTypeContinuousRoundedShape(
-            CornerSize(previewKeyWidth * (WeTypeSettings.keyCornerRadiusToHostUnits(keyCornerRadius) / 92f))
-        )
+    val previewKeyRadius = previewKeyWidth * (WeTypeSettings.keyCornerRadiusToHostUnits(keyCornerRadius) / 92f)
+    val previewKeyBackground = if (colorOsStrokeActive) {
+        val contour = remember { WeTypeColorOsMaterial.KeyContour() }
+        Modifier.drawWithCache {
+            val radius = previewKeyRadius.toPx()
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = previewKeyColor }
+            val path = createWeTypeContinuousRoundedPath(size.width, size.height, radius)
+            onDrawBehind {
+                drawIntoCanvas { canvas ->
+                    val target = canvas.nativeCanvas
+                    target.drawPath(path, paint)
+                    if (paint.alpha != 0) {
+                        contour.draw(target, path, 0f, 0f, size.width, size.height, isDark)
+                    }
+                }
+            }
+        }
+    } else {
+        val shape = remember(previewKeyRadius) { createWeTypeContinuousRoundedShape(CornerSize(previewKeyRadius)) }
+        Modifier.clip(shape).background(ComposeColor(previewKeyColor))
     }
     Column(
         modifier = Modifier
@@ -1319,14 +1384,6 @@ private fun PreviewCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = previewMinHeight)
-                    .weTypePreviewBloom(
-                        color = color,
-                        cornerRadius = previewCorner,
-                        edgeHighlightEnabled = edgeHighlightEnabled && !hyperMaterialEnabled,
-                        edgeHighlightIntensity = edgeHighlightIntensity,
-                        isDark = isDark
-                    )
-                    .clip(previewShape)
             ) {
                 if (hyperMaterialEnabled) {
                     HyperMaterialPreview(
@@ -1334,26 +1391,40 @@ private fun PreviewCard(
                         tintColor = color,
                         isDark = isDark,
                         cornerRadius = cornerRadius,
-                        modifier = Modifier.matchParentSize()
+                        modifier = Modifier.matchParentSize().clip(previewShape)
                     )
                 } else {
-                    Image(
-                        painter = painterResource(R.drawable.natural_texture_004),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .blur((blurRadius / 3f).coerceAtLeast(0f).dp)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(ComposeColor(color))
-                    )
+                    Box(Modifier.matchParentSize().clip(previewShape)) {
+                        Image(
+                            painter = painterResource(R.drawable.natural_texture_004),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize().then(previewBlur)
+                        )
+                        val coating = when {
+                            material == null -> displayColor
+                            previewEffect != null -> material.coating
+                            else -> material.fallbackTint
+                        }
+                        Box(Modifier.matchParentSize().background(ComposeColor(coating)))
+                    }
+                    if (material != null && edgeHighlightEnabled && edgeHighlightIntensity > 0) {
+                        val radius = with(density) { previewCorner.toPx() }
+                        val corners = remember(radius) { WeTypeCornerRadii(radius, radius, 0f, 0f) }
+                        val highlight = remember {
+                            WeTypeGlassHighlight(material, corners, edgeHighlightIntensity, localBackdrop = true)
+                        }
+                        Box(Modifier.matchParentSize().drawWithCache {
+                            highlight.updateStyle(material, corners, edgeHighlightIntensity)
+                            highlight.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
+                            onDrawBehind { drawIntoCanvas { highlight.draw(it.nativeCanvas) } }
+                        })
+                    }
                 }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(previewShape)
                         .padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1373,13 +1444,12 @@ private fun PreviewCard(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(previewKeyHeight)
-                                    .clip(previewKeyShape)
-                                    .background(ComposeColor(previewKeyColor))
+                                    .then(previewKeyBackground)
                                     .padding(horizontal = 14.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (hyperMaterialEnabled) stringResource(R.string.settings_hyper_material_preview) else formatArgb(color),
+                                    text = if (systemBackgroundActive) stringResource(R.string.settings_hyper_material_preview) else formatArgb(color),
                                     color = previewTextColor(displayColor),
                                     style = MiuixTheme.textStyles.headline1,
                                     maxLines = 1,
@@ -1392,8 +1462,7 @@ private fun PreviewCard(
                                 Box(
                                     modifier = Modifier
                                         .size(width = previewKeyWidth, height = previewKeyHeight)
-                                        .clip(previewKeyShape)
-                                        .background(ComposeColor(previewKeyColor)),
+                                        .then(previewKeyBackground),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -1407,7 +1476,7 @@ private fun PreviewCard(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (hyperMaterialEnabled) {
+                            text = if (systemBackgroundActive) {
                                 "${stringResource(R.string.settings_corner_label)} $cornerRadius"
                             } else {
                                 "${stringResource(R.string.settings_blur_label)} $blurRadius · ${stringResource(R.string.settings_corner_label)} $cornerRadius"
@@ -1673,163 +1742,6 @@ private class HyperMaterialPreviewLayout(context: Context, overrides: GlassMater
 
 
 @Composable
-private fun Modifier.weTypePreviewBloom(
-    color: Int,
-    cornerRadius: androidx.compose.ui.unit.Dp,
-    edgeHighlightEnabled: Boolean,
-    edgeHighlightIntensity: Int,
-    isDark: Boolean
-): Modifier {
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val configuration = LocalConfiguration.current
-    val previewContext = remember(context, configuration, isDark) {
-        createPreviewContext(context, isDark)
-    }
-    val cornerRadiusPx = with(density) { cornerRadius.toPx() }
-    val previewCornerRadii = remember(cornerRadiusPx) {
-        WeTypeCornerRadii(cornerRadiusPx, cornerRadiusPx, 0f, 0f)
-    }
-    val bloomCache = remember(previewContext) { PreviewBloomBitmapCache() }
-    val styleKey = remember(color, edgeHighlightIntensity, cornerRadiusPx) {
-        PreviewBloomStyleKey(color, edgeHighlightIntensity, cornerRadiusPx)
-    }
-    var settledStyleKey by remember { mutableStateOf<PreviewBloomStyleKey?>(null) }
-    LaunchedEffect(styleKey) {
-        // 拖动滑块期间每个 tick 都会取消此协程；停稳 120ms 后才切换为高质量渲染。
-        delay(120)
-        settledStyleKey = styleKey
-    }
-    val highQuality = settledStyleKey == styleKey
-    return this.then(
-        Modifier.drawWithCache {
-            val widthPx = size.width.roundToInt()
-            val heightPx = size.height.roundToInt()
-            // The bloom overlay relies on clipPath + BlurMaskFilter + Path.op, which are not reliably
-            // supported on Compose's hardware-accelerated recording canvas and crash the preview. Render
-            // it into a software bitmap and blit the result. During slider drags a downsampled bitmap is
-            // reused/cached; once the value settles one full-resolution bitmap is rendered.
-            val overlayBitmap = if (edgeHighlightEnabled && widthPx > 0 && heightPx > 0) {
-                runCatching {
-                    bloomCache.render(
-                        context = previewContext,
-                        radii = previewCornerRadii,
-                        key = PreviewBloomKey(color, edgeHighlightIntensity, widthPx, heightPx, cornerRadiusPx),
-                        highQuality = highQuality
-                    )
-                }.getOrNull()
-            } else {
-                null
-            }
-
-            onDrawWithContent {
-                drawContent()
-                val bitmap = overlayBitmap ?: return@onDrawWithContent
-                drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawBitmap(
-                        bitmap,
-                        null,
-                        RectF(0f, 0f, size.width, size.height),
-                        null
-                    )
-                }
-            }
-        }
-    )
-}
-
-private const val PREVIEW_BLOOM_LOW_RES_SCALE = 0.35f
-private const val PREVIEW_BLOOM_LOW_RES_STEP = 10
-
-private data class PreviewBloomStyleKey(
-    val color: Int,
-    val intensity: Int,
-    val radius: Float
-)
-
-private data class PreviewBloomKey(
-    val color: Int,
-    val intensity: Int,
-    val width: Int,
-    val height: Int,
-    val radius: Float
-)
-
-/** 缓存 bloom 预览位图：低分辨率按量化强度复用，停稳后缓存一次全分辨率结果。 */
-private class PreviewBloomBitmapCache {
-    private var lowKey: PreviewBloomKey? = null
-    private var lowBitmap: Bitmap? = null
-    private var highKey: PreviewBloomKey? = null
-    private var highBitmap: Bitmap? = null
-    private var drawable: WeTypeBloomStrokeDrawable? = null
-    private var drawableRadii: WeTypeCornerRadii? = null
-
-    fun render(
-        context: Context,
-        radii: WeTypeCornerRadii,
-        key: PreviewBloomKey,
-        highQuality: Boolean
-    ): Bitmap? {
-        val scale = if (highQuality) 1f else PREVIEW_BLOOM_LOW_RES_SCALE
-        val renderKey = if (highQuality) key else key.copy(intensity = quantizeIntensity(key.intensity))
-        val cachedKey = if (highQuality) highKey else lowKey
-        val cachedBitmap = if (highQuality) highBitmap else lowBitmap
-        if (cachedKey == renderKey && cachedBitmap != null && !cachedBitmap.isRecycled) return cachedBitmap
-
-        val width = (key.width * scale).roundToInt().coerceAtLeast(1)
-        val height = (key.height * scale).roundToInt().coerceAtLeast(1)
-        val scaledRadii = WeTypeCornerRadii(
-            radii.topLeft * scale,
-            radii.topRight * scale,
-            radii.bottomRight * scale,
-            radii.bottomLeft * scale
-        )
-        val target = if (drawableRadii == scaledRadii) {
-            drawable ?: WeTypeBloomStrokeDrawable(
-                context, scaledRadii, key.color, renderKey.intensity / 100f
-            ).also {
-                drawable = it
-                drawableRadii = scaledRadii
-            }
-        } else {
-            WeTypeBloomStrokeDrawable(context, scaledRadii, key.color, renderKey.intensity / 100f).also {
-                drawable = it
-                drawableRadii = scaledRadii
-            }
-        }
-        target.updateStyle(key.color, renderKey.intensity / 100f)
-        target.setBounds(0, 0, width, height)
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val bitmapCanvas = Canvas(bitmap)
-        bitmapCanvas.clipPath(createWeTypeContinuousRoundedPath(width.toFloat(), height.toFloat(), scaledRadii))
-        target.draw(bitmapCanvas)
-        if (highQuality) {
-            highKey = renderKey
-            highBitmap = bitmap
-        } else {
-            lowKey = renderKey
-            lowBitmap = bitmap
-        }
-        return bitmap
-    }
-
-    private fun quantizeIntensity(value: Int): Int {
-        val clamped = value.coerceIn(0, 100)
-        return (((clamped + PREVIEW_BLOOM_LOW_RES_STEP / 2) / PREVIEW_BLOOM_LOW_RES_STEP) *
-            PREVIEW_BLOOM_LOW_RES_STEP).coerceAtMost(100)
-    }
-}
-
-private fun createPreviewContext(baseContext: Context, isDark: Boolean): Context {
-    val configuration = Configuration(baseContext.resources.configuration).apply {
-        uiMode =
-            (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
-                if (isDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-    }
-    return baseContext.createConfigurationContext(configuration)
-}
-
-@Composable
 private fun IconShapePreferenceItem(
     value: String,
     onValueChange: (String) -> Unit,
@@ -1951,6 +1863,7 @@ private fun ColorPreferenceItem(
     isDark: Boolean,
     followsOtherMode: Boolean,
     sourceColor: Int,
+    enabled: Boolean = true,
     onColorChange: (Int, Boolean) -> Unit
 ) {
     var showDialog by rememberSaveable { mutableStateOf(false) }
@@ -1971,6 +1884,7 @@ private fun ColorPreferenceItem(
 
     ArrowPreference(
         title = title,
+        enabled = enabled,
         summary = if (followsOtherMode) {
             stringResource(R.string.settings_color_follow_summary, formatArgb(color), followTitle)
         } else {
