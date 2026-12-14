@@ -14,7 +14,7 @@
 
 - `versionName = <上游基线>.<fork 修订号>`：跟随 NEORUAA 上游 main 的版本（无 v 前缀），fork 在其后追加修订号，如上游 1.29.0 → fork v1.29.0.1。
 - tag 一律带 `v` 前缀（CI 的触发条件是 `v*`）。
-- versionCode 单调递增即可（当前 41），需大于上游同包名版本（applicationId 相同，覆盖安装要能升上去）。
+- versionCode 单调递增即可（当前 43），需大于上游同包名版本（applicationId 相同，覆盖安装要能升上去）。
 - 冲突合入上游版本 bump 提交时，保留 fork 自己的版本号（解决冲突取 HEAD 侧）。
 
 ## 发版步骤
