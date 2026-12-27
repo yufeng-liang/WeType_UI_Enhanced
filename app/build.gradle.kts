@@ -35,8 +35,8 @@ android {
         applicationId = "com.xposed.wetypehook"
         minSdk = 31
         targetSdk = 37
-        versionCode = 43
-        versionName = "1.30.0.1"
+        versionCode = 44
+        versionName = "1.30.0.2"
     }
 
     buildTypes {
