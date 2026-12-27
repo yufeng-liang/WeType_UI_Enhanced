@@ -28,6 +28,7 @@ import com.xposed.wetypehook.wetype.hook.WeTypeClipboardImageHost
 import com.xposed.wetypehook.wetype.hook.WeTypeClipboardImageList
 import com.xposed.wetypehook.wetype.hook.WeTypeClipboardImageLoader
 import com.xposed.wetypehook.wetype.hook.WeTypeClipboardRetentionGuard
+import com.xposed.wetypehook.wetype.hook.WeTypeHardwareInputHooks
 import com.xposed.wetypehook.wetype.hook.WeTypeResourceHooks
 import com.xposed.wetypehook.wetype.hook.WeTypeKeyboardSymbols
 import com.xposed.wetypehook.wetype.hook.WeTypeKeyboardCorners
@@ -407,6 +408,7 @@ class MainHook : XposedModule() {
         HookEnvironment.withHookScope("wetype.about-entry") { hookWeTypeAboutLogoEntry() }
         HookEnvironment.withHookScope("wetype.keyboard-logo") { WeTypeResourceHooks.hookKeyboardLogo() }
         HookEnvironment.withHookScope("wetype.toolbar-icon") { WeTypeResourceHooks.hookToolbarIconBackground() }
+        HookEnvironment.withHookScope("wetype.hardware-input") { WeTypeHardwareInputHooks.hook() }
     }
 
     /**
