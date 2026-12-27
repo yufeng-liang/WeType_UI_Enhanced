@@ -25,23 +25,26 @@ internal class MiuiBottomInsetCompensation {
         navigationInset: Int?,
         paddingBottom: Int?,
         spacerLayout: MiuiFullscreenSpacerLayout?,
-        useFlexibleSpacer: Boolean
+        useFlexibleSpacer: Boolean,
+        compensatePadding: Boolean = true
     ): MiuiBottomInsetUpdate {
         if (relinquished) return MiuiBottomInsetUpdate.NO_CHANGE
         // Keep the current inset available for release even if this traversal exits.
-        if (originalPaddingBottom != null && paddingBottom == 0 &&
+        if (compensatePadding && originalPaddingBottom != null && paddingBottom == 0 &&
             navigationInset != null && navigationInset > 0
         ) originalPaddingBottom = navigationInset
         if (wasRewritten(paddingBottom, spacerLayout)) return release(paddingBottom, spacerLayout)
         if (!eligible || navigationInset == null || navigationInset <= 0 ||
             paddingBottom == null || spacerLayout == null
         ) return release(paddingBottom, spacerLayout)
-        if (originalPaddingBottom == null && paddingBottom != navigationInset) {
+        if (compensatePadding && originalPaddingBottom == null &&
+            paddingBottom != navigationInset
+        ) {
             return MiuiBottomInsetUpdate.NO_CHANGE
         }
 
-        val paddingUpdate = if (originalPaddingBottom == null) 0 else null
-        originalPaddingBottom = navigationInset
+        val paddingUpdate = if (compensatePadding && originalPaddingBottom == null) 0 else null
+        if (compensatePadding) originalPaddingBottom = navigationInset
         val spacerUpdate = if (useFlexibleSpacer) {
             if (spacerLayout != FLEXIBLE_SPACER) {
                 originalSpacerLayout = spacerLayout

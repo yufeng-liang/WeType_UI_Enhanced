@@ -114,6 +114,7 @@ class MainHook : XposedModule() {
     @Volatile private var clipboardBootstrapExecutor: ExecutorService? = null
     private val imeInputFramesByDecor = WeakHashMap<View, WeakReference<ViewGroup>>()
     private val miuiBottomInsetCompensations = WeakHashMap<ViewGroup, MiuiBottomInsetCompensation>()
+    private val miuiBottomFrameOffsets = WeakHashMap<ViewGroup, MiuiBottomFrameOffset>()
     private val adjustedImeContentViews = WeakHashMap<ViewGroup, WeakReference<View>>()
     private data class BottomIconTranslation(var original: Float, var applied: Float)
     private val bottomIconTranslations = WeakHashMap<View, BottomIconTranslation>()
@@ -615,6 +616,7 @@ class MainHook : XposedModule() {
                 restoreMiuiBottomFrame(inputFrame, previous.first.get())
             }
         }
+        releaseMiuiBottomFrameOffset(inputFrame)
         miuiBottomFrameViews[inputFrame] = Triple(
             WeakReference(fullscreenArea),
             WeakReference(rootView),
@@ -640,6 +642,7 @@ class MainHook : XposedModule() {
                     val inputFrame = param.thisObject?.getObjectAs<ViewGroup>("mInputFrame")
                         ?: return@hookBefore
                     restoreMiuiBottomFrame(inputFrame, miuiBottomFrameViews[inputFrame]?.first?.get())
+                    if (method.name == "hideWindow") releaseMiuiBottomFrameOffset(inputFrame)
                 }
             }
             // Intercept the window root once per dispatch instead of every child View.
@@ -853,14 +856,52 @@ class MainHook : XposedModule() {
             navigationInset,
             adjustedImeContentViews[inputFrame]?.get()
         )
+        val spacerLayout = fullscreenSpacerLayout(fullscreenArea)
+        val useFlexibleSpacer = frameParams?.height == ViewGroup.LayoutParams.WRAP_CONTENT &&
+            frameParams.weight == 0f
+        // Edge-to-edge IMEs such as Doubao keep the navigation-bar inset as inner
+        // padding and report their visible top from the content view's window
+        // location. Shifting the wrapping input frame instead of shrinking the
+        // content moves that reported top together with what is drawn, so a
+        // layout or inset-report timing difference cannot leave a gap above the
+        // keyboard. The overlapping bottom padding is covered by MIUI's bottom bar.
+        val offsetState = miuiBottomFrameOffsets.getOrPut(inputFrame) { MiuiBottomFrameOffset() }
+        val useFrameOffset = eligible &&
+            navigationInset != null && navigationInset > 0 &&
+            contentView != null && contentView.paddingBottom == 0 &&
+            paddingView != null && paddingView !== contentView &&
+            (offsetState.hasAdjusted || (!offsetState.isRelinquished && inputFrame.translationY == 0f))
+        if (useFrameOffset) {
+            if (adjustedImeContentViews.remove(inputFrame) != null) {
+                val releasePadding = compensation.release(paddingView?.paddingBottom, spacerLayout)
+                applyMiuiBottomInsetUpdate(releasePadding, paddingView, fullscreenArea)
+            }
+            val update = compensation.reconcile(
+                eligible = true,
+                navigationInset = navigationInset,
+                paddingBottom = paddingView?.paddingBottom,
+                spacerLayout = spacerLayout,
+                useFlexibleSpacer = useFlexibleSpacer,
+                compensatePadding = false
+            )
+            applyMiuiBottomInsetUpdate(update, paddingView, fullscreenArea)
+            applyMiuiBottomFrameOffset(
+                inputFrame,
+                offsetState.reconcile(true, navigationInset ?: 0, inputFrame.translationY)
+            )
+            return
+        }
+        applyMiuiBottomFrameOffset(
+            inputFrame,
+            offsetState.reconcile(false, 0, inputFrame.translationY)
+        )
         val update = compensation.reconcile(
             eligible = eligible,
             navigationInset = navigationInset,
             paddingBottom = paddingView?.paddingBottom,
-            spacerLayout = fullscreenSpacerLayout(fullscreenArea),
+            spacerLayout = spacerLayout,
             // Full-height frames such as Gboard already own the remaining space.
-            useFlexibleSpacer = frameParams?.height == ViewGroup.LayoutParams.WRAP_CONTENT &&
-                frameParams.weight == 0f
+            useFlexibleSpacer = useFlexibleSpacer
         )
         applyMiuiBottomInsetUpdate(update, paddingView, fullscreenArea)
         if (compensation.hasAdjustedPadding && paddingView != null) {
@@ -945,6 +986,23 @@ class MainHook : XposedModule() {
                 fullscreenArea.layoutParams = params
             }
         }
+    }
+
+    private fun applyMiuiBottomFrameOffset(inputFrame: ViewGroup, update: MiuiBottomFrameOffsetUpdate) {
+        val target = update.translationY ?: return
+        if (inputFrame.translationY == target) return
+        inputFrame.translationY = target
+        // Translation does not request layout itself; make sure the IME window
+        // runs another traversal so its reported internal insets catch up.
+        inputFrame.requestLayout()
+    }
+
+    private fun releaseMiuiBottomFrameOffset(inputFrame: ViewGroup) {
+        val state = miuiBottomFrameOffsets[inputFrame] ?: return
+        applyMiuiBottomFrameOffset(
+            inputFrame,
+            state.reconcile(false, 0, inputFrame.translationY)
+        )
     }
 
     private fun restoreMiuiBottomFrame(inputFrame: ViewGroup, fullscreenArea: ViewGroup?) {
@@ -1639,6 +1697,7 @@ class MainHook : XposedModule() {
         keyboardGeometryAccess.clear()
         miuiBottomFrameViews.forEach { (inputFrame, frameViews) ->
             restoreMiuiBottomFrame(inputFrame, frameViews.first.get())
+            releaseMiuiBottomFrameOffset(inputFrame)
         }
         originalAboutLogoStates.forEach { (view, state) ->
             view.setOnClickListener(state.clickListener)
@@ -1648,6 +1707,7 @@ class MainHook : XposedModule() {
 
         imeInputFramesByDecor.clear()
         miuiBottomInsetCompensations.clear()
+        miuiBottomFrameOffsets.clear()
         adjustedImeContentViews.clear()
         miuiBottomFrameViews.clear()
         originalAboutLogoStates.clear()

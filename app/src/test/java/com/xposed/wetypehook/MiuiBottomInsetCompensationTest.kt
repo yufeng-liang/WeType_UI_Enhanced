@@ -144,4 +144,38 @@ class MiuiBottomInsetCompensationTest {
         assertTrue(state.hasAdjustedPadding)
         assertEquals(MiuiBottomInsetUpdate(48), state.release(0, originalSpacer))
     }
+
+    @Test
+    fun frameOffsetModeLeavesInnerPaddingAloneAndStillManagesTheSpacer() {
+        val state = MiuiBottomInsetCompensation()
+        assertEquals(MiuiBottomInsetUpdate(spacerLayout = flexibleSpacer), state.reconcile(
+            eligible = true,
+            navigationInset = 48,
+            paddingBottom = 48,
+            spacerLayout = originalSpacer,
+            useFlexibleSpacer = true,
+            compensatePadding = false
+        ))
+        assertFalse(state.hasAdjustedPadding)
+        repeat(3) {
+            assertEquals(noChange, state.reconcile(
+                true, 48, 48, flexibleSpacer, true, compensatePadding = false
+            ))
+        }
+        assertEquals(
+            MiuiBottomInsetUpdate(spacerLayout = originalSpacer),
+            state.release(48, flexibleSpacer)
+        )
+    }
+
+    @Test
+    fun frameOffsetModeCanReleaseASpacerButKeepsInnerPaddingUnchanged() {
+        val state = MiuiBottomInsetCompensation()
+        state.reconcile(true, 48, 48, originalSpacer, true, compensatePadding = false)
+        assertEquals(
+            MiuiBottomInsetUpdate(spacerLayout = originalSpacer),
+            state.reconcile(false, 48, 48, flexibleSpacer, true, compensatePadding = false)
+        )
+        assertFalse(state.hasAdjustedPadding)
+    }
 }
