@@ -832,34 +832,87 @@ class MainHook : XposedModule() {
             ?.getInsets(WindowInsets.Type.navigationBars())
             ?.bottom
 
-        val adjustedContentReference = adjustedImeContentViews[inputFrame]
-        val adjustedContentView = adjustedContentReference?.get()
-        if (adjustedContentReference != null && adjustedContentView !== contentView) {
+        val adjustedReference = adjustedImeContentViews[inputFrame]
+        val adjustedView = adjustedReference?.get()
+        if (adjustedReference != null &&
+            (adjustedView == null || contentView == null || !isSelfOrDescendant(adjustedView, contentView))
+        ) {
             restoreMiuiBottomFrame(inputFrame, fullscreenArea)
         }
         val compensation = miuiBottomInsetCompensations.getOrPut(inputFrame) {
             MiuiBottomInsetCompensation()
         }
         val frameParams = inputFrame.layoutParams as? LinearLayout.LayoutParams
+        val eligible = contentView != null && supportsBottomInsetCompensation(
+            rootView, fullscreenArea, inputFrame, contentView, bottomArea
+        )
+        val paddingView = resolveBottomInsetPaddingView(
+            contentView,
+            navigationInset,
+            adjustedImeContentViews[inputFrame]?.get()
+        )
         val update = compensation.reconcile(
-            eligible = contentView != null && supportsBottomInsetCompensation(
-                rootView, fullscreenArea, inputFrame, contentView, bottomArea
-            ),
+            eligible = eligible,
             navigationInset = navigationInset,
-            paddingBottom = contentView?.paddingBottom,
+            paddingBottom = paddingView?.paddingBottom,
             spacerLayout = fullscreenSpacerLayout(fullscreenArea),
             // Full-height frames such as Gboard already own the remaining space.
             useFlexibleSpacer = frameParams?.height == ViewGroup.LayoutParams.WRAP_CONTENT &&
                 frameParams.weight == 0f
         )
-        applyMiuiBottomInsetUpdate(update, contentView, fullscreenArea)
-        if (compensation.hasAdjustedPadding && contentView != null) {
-            if (adjustedContentView !== contentView) {
-                adjustedImeContentViews[inputFrame] = WeakReference(contentView)
+        applyMiuiBottomInsetUpdate(update, paddingView, fullscreenArea)
+        if (compensation.hasAdjustedPadding && paddingView != null) {
+            if (adjustedImeContentViews[inputFrame]?.get() !== paddingView) {
+                adjustedImeContentViews[inputFrame] = WeakReference(paddingView)
             }
         } else {
             adjustedImeContentViews.remove(inputFrame)
         }
+    }
+
+    /**
+     * Finds the view whose bottom padding carries the navigation-bar inset.
+     * WeType and Gboard pad the direct content view; edge-to-edge hosts such as
+     * Doubao pad an inner container instead. A view we already zeroed stays
+     * authoritative while it is still inside the content tree, so the zeroed
+     * padding is not mistaken for "no inset padding".
+     */
+    private fun resolveBottomInsetPaddingView(
+        contentView: View?,
+        navigationInset: Int?,
+        adjustedView: View?
+    ): View? {
+        if (contentView == null) return null
+        if (adjustedView != null && isSelfOrDescendant(adjustedView, contentView)) return adjustedView
+        if (navigationInset == null || navigationInset <= 0) return contentView
+        if (contentView.paddingBottom != 0) return contentView
+        return findInsetPaddingDescendant(contentView, navigationInset) ?: contentView
+    }
+
+    private fun isSelfOrDescendant(view: View, ancestor: View): Boolean {
+        var current: View? = view
+        while (current != null) {
+            if (current === ancestor) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
+    private fun findInsetPaddingDescendant(contentView: View, navigationInset: Int): View? {
+        var budget = 64
+        fun search(view: View, depth: Int): View? {
+            if (view !is ViewGroup || depth > 6 || budget-- <= 0) return null
+            for (index in 0 until view.childCount) {
+                val child = view.getChildAt(index)
+                if (child.visibility != View.VISIBLE) continue
+                if (child is ViewGroup && child.paddingBottom == navigationInset) return child
+                if (child.paddingBottom == 0) {
+                    search(child, depth + 1)?.let { return it }
+                }
+            }
+            return null
+        }
+        return search(contentView, 0)
     }
 
     private fun fullscreenSpacerLayout(fullscreenArea: ViewGroup?): MiuiFullscreenSpacerLayout? =
@@ -869,15 +922,15 @@ class MainHook : XposedModule() {
 
     private fun applyMiuiBottomInsetUpdate(
         update: MiuiBottomInsetUpdate,
-        contentView: View?,
+        paddingView: View?,
         fullscreenArea: ViewGroup?
     ) {
         update.paddingBottom?.let { paddingBottom ->
-            if (contentView != null && contentView.paddingBottom != paddingBottom) {
-                contentView.setPadding(
-                    contentView.paddingLeft,
-                    contentView.paddingTop,
-                    contentView.paddingRight,
+            if (paddingView != null && paddingView.paddingBottom != paddingBottom) {
+                paddingView.setPadding(
+                    paddingView.paddingLeft,
+                    paddingView.paddingTop,
+                    paddingView.paddingRight,
                     paddingBottom
                 )
             }
@@ -893,11 +946,11 @@ class MainHook : XposedModule() {
     }
 
     private fun restoreMiuiBottomFrame(inputFrame: ViewGroup, fullscreenArea: ViewGroup?) {
-        val contentView = adjustedImeContentViews.remove(inputFrame)?.get()
+        val paddingView = adjustedImeContentViews.remove(inputFrame)?.get()
         val update = miuiBottomInsetCompensations[inputFrame]?.release(
-            contentView?.paddingBottom, fullscreenSpacerLayout(fullscreenArea)
+            paddingView?.paddingBottom, fullscreenSpacerLayout(fullscreenArea)
         ) ?: return
-        applyMiuiBottomInsetUpdate(update, contentView, fullscreenArea)
+        applyMiuiBottomInsetUpdate(update, paddingView, fullscreenArea)
     }
 
     private fun supportsBottomInsetCompensation(
@@ -930,10 +983,13 @@ class MainHook : XposedModule() {
     private fun supportsInsetContentLayout(contentView: View): Boolean {
         val contentParams = contentView.layoutParams as? FrameLayout.LayoutParams ?: return false
         val verticalGravity = contentParams.gravity and Gravity.VERTICAL_GRAVITY_MASK
+        // Edge-to-edge IMEs (e.g. Doubao) anchor the wrap-content keyboard to the
+        // bottom of the frame, so accept both vertical edges but not centering.
         return (contentParams.height == ViewGroup.LayoutParams.WRAP_CONTENT ||
             contentParams.height == ViewGroup.LayoutParams.MATCH_PARENT) &&
             contentParams.topMargin == 0 && contentParams.bottomMargin == 0 &&
-            (contentParams.gravity == -1 || verticalGravity == Gravity.TOP || verticalGravity == 0)
+            (contentParams.gravity == -1 || verticalGravity == Gravity.TOP ||
+                verticalGravity == Gravity.BOTTOM || verticalGravity == 0)
     }
 
     private fun hookSupportImeList(clazz: Class<*>) {
