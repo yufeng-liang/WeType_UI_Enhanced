@@ -36,8 +36,8 @@ android {
         minSdk = 31
         targetSdk = 37
         // 冲突合入上游版本 bump 提交时保留 fork 自己的版本号，版本 bump 单独提交（见 RELEASE.md）。
-        versionCode = 45
-        versionName = "1.30.0.3"
+        versionCode = 46
+        versionName = "1.31.0.1"
     }
 
     buildTypes {
