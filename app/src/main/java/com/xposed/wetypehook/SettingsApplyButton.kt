@@ -6,9 +6,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.xposed.wetypehook.wetype.settings.WeTypeProcessRestarter
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 设置界面顶栏唯一的动作按钮：按下即「保存 + 让输入法立刻生效」。
@@ -21,17 +23,19 @@ import top.yukonga.miuix.kmp.icon.extended.Ok
  * 平时靠 `WeTypeSettings.ensureHostSnapshot()` 上的 FileObserver 自动失效重读，这一步是
  * 「现在就要看到」的显式触发；重启失败不影响已经写入磁盘的值。
  *
- * 图标沿用 ✓：合并后的主语义仍是「把改动存下去」，重启是紧随其后的收尾动作。
+ * 图标沿用 ✓：合并后的主语义仍是「把改动存下去」，重启是紧随其后的收尾动作。按钮外形
+ * 跟随上游 1.31.0 的 Miuix OS4 玻璃顶栏（GlassIconButton + Symbol 图标）。
  */
 @Composable
 internal fun SettingsApplyButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
-    IconButton(
+    GlassIconButton(
         onClick = onClick,
         modifier = modifier
     ) {
         Icon(
-            imageVector = MiuixIcons.Ok,
-            contentDescription = stringResource(R.string.settings_apply_title)
+            imageVector = MiuixIcons.Symbol.Ok.toImageVector(),
+            contentDescription = stringResource(R.string.settings_apply_title),
+            tint = MiuixTheme.colorScheme.primary
         )
     }
 }

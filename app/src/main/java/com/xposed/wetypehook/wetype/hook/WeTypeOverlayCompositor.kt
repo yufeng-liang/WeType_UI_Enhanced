@@ -18,6 +18,8 @@ import java.lang.reflect.Modifier
 import java.util.Collections
 import java.util.WeakHashMap
 
+private const val FLOATING_HOST_PREFIX = "com.tencent.wetype.plugin.hld.float."
+private const val KEYBOARD_CLASS_PREFIX = "com.tencent.wetype.plugin.hld.keyboard."
 private const val SETTINGS_KEYBOARD = "com.tencent.wetype.plugin.hld.keyboard.S10SettingsKeyboard"
 private const val CANDIDATE_VIEW = "com.tencent.wetype.plugin.hld.candidate.ImeCandidateView"
 private const val SETTINGS_RECYCLER = "com.tencent.wetype.plugin.hld.view.settingkeyboard.S10SettingRecyclerView"
@@ -26,6 +28,7 @@ private val OVERLAY_KEYBOARDS = setOf(
     "com.tencent.wetype.plugin.hld.keyboard.selfdraw.S11EmojiKeyboard",
     "com.tencent.wetype.plugin.hld.keyboard.S15CustomPhraseAndClipboardKeyboard",
     "com.tencent.wetype.plugin.hld.keyboard.S29ClipboardCleanRecordKeyboard",
+    "com.tencent.wetype.plugin.hld.keyboard.S30KeyboardChooseKeyboard",
     "com.tencent.wetype.plugin.hld.keyboard.S34ClipboardBombKeyboard",
     "com.tencent.wetype.plugin.hld.keyboard.S35RequestAIKeyboard"
 )
@@ -88,16 +91,23 @@ internal object WeTypeOverlayCompositor {
     private var settingsManager: Any? = null
     private var toolsRequestedGetter: Method? = null
     private var settingsChromeIds: Set<Int> = emptySet()
+    private var installed = false
 
     fun install() {
         resolveSettingsStateReader()
         val resourceClass = loadClassOrNull("com.tencent.wetype.plugin.hld.s")
-        // Host-owned chrome has two sibling branches: back/title and the lazily
-        // added settings toolbar (settings / file transfer). Neither is candidates.
-        settingsChromeIds = listOf("setting_container_rl", "setting_toolbar_recyclerview")
-            .mapNotNull { name ->
-                runCatching { resourceClass?.getDeclaredField(name)?.getInt(null) }.getOrNull()
-            }.toSet()
+        // Host-owned chrome has three sibling branches under ImeCandidateView:
+        // back/title, the lazily added settings toolbar (settings / file transfer),
+        // and the custom toolbar shown while editing S10SettingCustomToolbarView.
+        // Preserving custom_toolbar_recyclerview keeps every item container,
+        // capsule label, and remove badge intact under settings overlays.
+        settingsChromeIds = listOf(
+            "setting_container_rl",
+            "setting_toolbar_recyclerview",
+            "custom_toolbar_recyclerview"
+        ).mapNotNull { name ->
+            runCatching { resourceClass?.getField(name)?.getInt(null) }.getOrNull()
+        }.toSet()
         runCatching {
             val drawChild = ViewGroup::class.java.getDeclaredMethod(
                 "drawChild", Canvas::class.java, View::class.java, Long::class.javaPrimitiveType
@@ -128,8 +138,10 @@ internal object WeTypeOverlayCompositor {
                     serviceDecor(param.thisObject)?.let(::removeWindow)
                 }
             }
+            installed = true
             Log.i("Success: Hook WeType transparent layer composition")
         }.onFailure {
+            installed = false
             Log.i("Failed: Hook WeType transparent layer composition")
             Log.i(it)
         }
@@ -144,7 +156,19 @@ internal object WeTypeOverlayCompositor {
     }
 
     fun reconcile(rootViews: List<View>) {
-        rootViews.map { it.rootView }.distinct().filter(::containsHostLayer).forEach(::registerWindow)
+        if (!installed) return
+        // Floating popups register their content container via WeTypeFloatingBackgrounds
+        // because float.e overrides getRootView() to return only its background container.
+        rootViews.distinct()
+            .filter { !containsFloatingHost(it) && containsHostLayer(it) }
+            .forEach(::registerWindow)
+    }
+
+    private fun containsFloatingHost(view: View): Boolean {
+        if (view.javaClass.name.startsWith(FLOATING_HOST_PREFIX)) return true
+        return view is ViewGroup && (0 until view.childCount).any {
+            containsFloatingHost(view.getChildAt(it))
+        }
     }
 
     /**
@@ -164,7 +188,8 @@ internal object WeTypeOverlayCompositor {
         }
     }
 
-    private fun registerWindow(decor: View) {
+    internal fun registerWindow(decor: View) {
+        if (!installed) return
         val frame = windows.getOrPut(decor) { WindowFrame() }
         val observer = decor.viewTreeObserver
         if (!observer.isAlive) return
@@ -415,12 +440,12 @@ internal object WeTypeOverlayCompositor {
         frame.maskedViews = masked.map { (view, alpha) -> WeakReference(view) to alpha }
     }
 
-    private fun isKeyboardRoot(view: View): Boolean {
-        if (!view.javaClass.name.startsWith("com.tencent.wetype.plugin.hld.keyboard.")) return false
-        return keyboardClasses.getOrPut(view.javaClass) {
-            view.javaClass.methods.any { it.name == "getKeyboardType" && it.parameterCount == 0 }
+    private fun isKeyboardRoot(view: View): Boolean =
+        keyboardClasses.getOrPut(view.javaClass) {
+            generateSequence<Class<*>>(view.javaClass) { it.superclass }
+                .any { it.name.startsWith(KEYBOARD_CLASS_PREFIX) } &&
+                view.javaClass.methods.any { it.name == "getKeyboardType" && it.parameterCount == 0 }
         }
-    }
 
     private fun containsSettingsRecycler(view: View, cache: MutableMap<View, Boolean>): Boolean {
         cache[view]?.let { return it }
@@ -485,7 +510,7 @@ internal object WeTypeOverlayCompositor {
         frame.layoutListener = null
     }
 
-    private fun removeWindow(decor: View) {
+    internal fun removeWindow(decor: View) {
         windows.remove(decor)?.let {
             removeListener(it, decor.viewTreeObserver)
             clearMasks(it)
@@ -493,6 +518,7 @@ internal object WeTypeOverlayCompositor {
     }
 
     fun clearAll() {
+        installed = false
         windows.entries.toList().forEach { (decor, frame) ->
             removeListener(frame, decor.viewTreeObserver)
             clearMasks(frame)
